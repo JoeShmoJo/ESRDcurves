@@ -13,6 +13,7 @@ from matplotlib.patches import Rectangle
 from matplotlib.ticker import MultipleLocator
 from matplotlib.transforms import Bbox
 import numpy as np
+from scipy.spatial import cKDTree
 
 
 INK = "#102e43"
@@ -27,11 +28,14 @@ def plot_panel(ax, result, inflow, detail, code):
     config = result["param_dict"]
     if code == "COT":
         if inflow and detail:
-            curves = result.get("dfInOutElev", curves).loc[1000:12000, curves.columns]
-        x_limits, y_limits = ((1, 12), (794, 803)) if detail else ((0, 45), (790, 804))
+            curves = result.get("dfInOutElev", curves).loc[1000:10000, curves.columns]
+        x_limits, y_limits = ((1, 10), (794, 803)) if detail else ((0, 45), (790, 804))
     else:
         x_limits = (config["X_Min"] / 1000, config["X_Max"] / 1000)
         y_limits = (config["Y_Min"], config["Y_Max"])
+        if detail:
+            low, high = x_limits
+            x_limits = (low, low + 0.8 * (high - low))
     lines = []
     for level, curve in curves.items():
         value = float(level) / (1000 if inflow else 1)
@@ -135,8 +139,8 @@ def label_panel(ax, lines, limits):
         active.append(lines[index])
         others = np.concatenate(paths[:index] + paths[index + 1:])
         others = others[np.isfinite(others).all(axis=1)]
-        distances = (points[:, None] - others) / [12, 7]
-        clearance = np.sqrt((distances ** 2).sum(axis=2).min(axis=1))
+        scale = np.array([12, 7])
+        clearance, _ = cKDTree(others / scale).query(points / scale)
         options.append((points, clearance))
 
     # Find a common straight guide in panel coordinates. Score it against the
@@ -250,7 +254,7 @@ def add_title_block(fig, full, inflow, code, title, *, landscape):
     left = 0.075 if landscape else 0.125
     width = 0.27 if landscape else 0.32
     bottom, top = 0.027, 0.182
-    fig.add_artist(Rectangle((left, bottom), width, top - bottom,
+    fig.add_artist(Rectangle((left, bottom), 0.95 - left, top - bottom,
                              transform=fig.transFigure, facecolor="white",
                              edgecolor=INK, linewidth=1.15))
     center = left + width / 2
@@ -304,10 +308,7 @@ def write_sheet(full, detail, inflow, output, code="COT", title="Cottage Grove R
         fig.subplots_adjust(left=0.125, right=0.95, top=0.859, bottom=0.278, hspace=0.36)
     left = 0.075 if inset else 0.125
     fig.text(left, 0.96, title, fontsize=21, color=INK, weight="bold")
-    heading = "Inflow" if inflow else "Rate of rise"
-    units = "1,000 cfs" if inflow else "ft/hr"
-    fig.text(left, 0.923, f"{heading} ({units}) · Emergency Spillway Release Diagram",
-             fontsize=12, color=INK)
+    fig.text(left, 0.923, "Emergency Spillway Release Diagram", fontsize=12, color=INK)
 
     full_lines, bounds = plot_panel(main, full, inflow, detail=False, code=code)
     embedded = False
@@ -323,13 +324,15 @@ def write_sheet(full, detail, inflow, output, code="COT", title="Cottage Grove R
     fig.canvas.draw()
     shown_main = label_panel(main, full_lines, bounds)
     shown_zoom = label_panel(zoom, zoom_lines, zoom_bounds)
-    reduced = len(shown_main) < len(full_lines) or len(shown_zoom) < len(zoom_lines)
-    if reduced:
-        fig.text(0.95, 0.901, "Selected contours shown", ha="right", fontsize=8.5, color=INK)
-    example = add_example(zoom, shown_zoom, inflow, code)
-    if example:
-        fig.text(left, 0.222, f"Worked example   {example}",
-                 fontsize=9.5, color=EXAMPLE, weight="bold")
+    curve_units = "Inflow contours (1,000 cfs)" if inflow else "Rate-of-rise contours (ft/hr)"
+    fig.text(left, 0.222, curve_units, fontsize=9.5, color=CURVE, weight="bold")
+
+    # To restore the worked example, replace the contour-units caption with:
+    # example = add_example(zoom, shown_zoom, inflow, code)
+    # if example:
+    #     fig.text(left, 0.222, f"Worked example   {example}",
+    #              fontsize=9.5, color=EXAMPLE, weight="bold")
+
     add_title_block(fig, full, inflow, code, title, landscape=inset)
     name = f"{code}_{'inflow' if inflow else 'rate_of_rise'}_{'inset' if inset else 'reference'}"
     for extension in formats:

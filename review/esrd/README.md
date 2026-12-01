@@ -2,10 +2,9 @@
 
 Open the [stacked PNG folder](png/) or the [inset PNG folder](inset/) in an
 image viewer to cycle through the sheets. Each layout has inflow and
-rate-of-rise versions, with directly labeled contours, a boxed project title
-block, and notes. Worked examples label the result in cfs of release. Insets retain
-tick marks and values, with axis titles on the main plot. The prior PDF
-edition remains in this directory.
+rate-of-rise versions, with directly labeled contours and a bordered project
+title and notes block. Insets retain tick marks and values, with axis titles
+on the main plot.
 
 | Reservoir | Inflow | Rate of rise | Profiles |
 | --- | --- | --- | --- |
@@ -25,11 +24,13 @@ edition remains in this directory.
 | Mossyrock | — | — | `MOS_Table_CONFIG.csv` only |
 
 Inset placement uses the open areas of the full-range chart to keep the main
-curves visible. The zoom uses the checked-in small profile where available. Applegate, Detroit,
-and Lost Creek use a narrower window of their full profile. Detroit uses the
-full CONFIG archived with the old outputs. Fern Ridge uses the matching
-revision 2 pair. On sheets marked “Selected contours shown,” the renderer
-omitted crowded contours where the labels could not share a readable line.
+curves visible. Zooms use the checked-in small profile where available.
+Applegate, Detroit, and Lost Creek use a narrower window of their full
+profile. The zoomed release span is reduced by 20% from those base windows.
+Cottage Grove uses a 1,000–10,000 cfs window. Detroit uses the full CONFIG
+archived with the old outputs. Fern Ridge uses the matching revision 2 pair.
+The renderer may omit crowded contours where labels cannot share a readable
+line.
 
 Mossyrock is blocked. Its only CONFIG is a table profile with 9,999,999 cfs
 in every maximum-discharge row. A usable rating and plot profile are needed
