@@ -216,16 +216,19 @@ def add_title_block(fig, full, inflow, code, title, *, landscape):
     """Set the source title-block text beside the interpretation notes."""
     source = full["dfTitleBlock"]
     lines = [" ".join(str(value).split()) for value in source.Text]
-    lines = [line for line in lines if line and "Reservoir" not in line]
+    lines = [line for line in lines
+             if line and "Reservoir" not in line and line != "JER"
+             and not line.startswith("December 2023")]
     if not lines:
         envelope = full["dfSurchargeCurve"].Env_Elev.max()
         dam_crest = {"DET": 1579, "HCR": 1548}.get(code)
         lines = [f"Plotted surcharge envelope – {envelope:g} ft", "All elevations in project datum"]
         if dam_crest:
             lines.extend([f"Top of dam – {dam_crest:g} ft", "U.S. Army Corps of Engineers",
-                          "Portland District", "August 2024 draft"])
+                          "Portland District"])
         else:
             lines.append("Legacy title block unavailable")
+    lines.append("December 2026 CENWP-ENC-E")
 
     # Draft_Curve.pdf repeats the inflow wording on several rate-of-rise pages.
     # Carry over the verified periods only for the corresponding measurement.
@@ -308,7 +311,9 @@ def write_sheet(full, detail, inflow, output, code="COT", title="Cottage Grove R
         fig.subplots_adjust(left=0.125, right=0.95, top=0.859, bottom=0.278, hspace=0.36)
     left = 0.075 if inset else 0.125
     fig.text(left, 0.96, title, fontsize=21, color=INK, weight="bold")
-    fig.text(left, 0.923, "Emergency Spillway Release Diagram", fontsize=12, color=INK)
+    contours = "Inflow contours (1,000 cfs)" if inflow else "Rate of rise contours (ft/hr)"
+    fig.text(left, 0.923, f"Emergency Spillway Release Diagram – {contours}",
+             fontsize=12, color=INK)
 
     full_lines, bounds = plot_panel(main, full, inflow, detail=False, code=code)
     embedded = False
@@ -324,10 +329,7 @@ def write_sheet(full, detail, inflow, output, code="COT", title="Cottage Grove R
     fig.canvas.draw()
     shown_main = label_panel(main, full_lines, bounds)
     shown_zoom = label_panel(zoom, zoom_lines, zoom_bounds)
-    curve_units = "Inflow contours (1,000 cfs)" if inflow else "Rate-of-rise contours (ft/hr)"
-    fig.text(left, 0.222, curve_units, fontsize=9.5, color=CURVE, weight="bold")
-
-    # To restore the worked example, replace the contour-units caption with:
+    # Uncomment to restore the worked example and its guide lines.
     # example = add_example(zoom, shown_zoom, inflow, code)
     # if example:
     #     fig.text(left, 0.222, f"Worked example   {example}",
