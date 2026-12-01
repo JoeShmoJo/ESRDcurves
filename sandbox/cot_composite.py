@@ -1,7 +1,6 @@
 """Generate the Cottage Grove ESRD pilot from local inputs."""
 
 import argparse
-from contextlib import chdir
 import os
 from pathlib import Path
 import runpy
@@ -42,17 +41,14 @@ def run_legacy(config, work, hours):
 
     # Preserve the five preamble lines, smoothed storage, and exact CSV values.
     shutil.copyfile(config, work / "config" / "COT_CONFIG.csv")
-    with (
-        chdir(work / "scripts"),
-        plt.rc_context(),
-        patch.object(plt, "savefig"),
-        patch.object(plt, "show"),
-    ):
-        try:
-            result = runpy.run_path(str(LEGACY))
-        finally:
-            plt.close("all")
-    return result
+    original_directory = Path.cwd()
+    os.chdir(work / "scripts")
+    try:
+        with plt.rc_context(), patch.object(plt, "savefig"), patch.object(plt, "show"):
+            return runpy.run_path(str(LEGACY))
+    finally:
+        os.chdir(original_directory)
+        plt.close("all")
 
 
 def sample_line(ax, line):
