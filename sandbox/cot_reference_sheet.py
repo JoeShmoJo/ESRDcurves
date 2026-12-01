@@ -10,6 +10,8 @@ from cot_composite import SOURCE, read_recession_hours, run_legacy
 import matplotlib.patheffects as effects
 import matplotlib.pyplot as plt
 from matplotlib.patches import Rectangle
+from matplotlib.path import Path as PlotPath
+from matplotlib.font_manager import FontProperties
 from matplotlib.ticker import MultipleLocator
 from matplotlib.transforms import Bbox
 import numpy as np
@@ -219,10 +221,13 @@ def add_title_block(fig, full, inflow, code, title, *, landscape):
     lines = [line for line in lines
              if line and "Reservoir" not in line and line != "JER"
              and not line.startswith("December 2023")]
+    lines = ["Emergency Spillway Release Diagram" if line.casefold() == "special curve" else line
+             for line in lines]
     if not lines:
+        lines.append("Emergency Spillway Release Diagram")
         envelope = full["dfSurchargeCurve"].Env_Elev.max()
         dam_crest = {"DET": 1579, "HCR": 1548}.get(code)
-        lines = [f"Plotted surcharge envelope – {envelope:g} ft", "All elevations in project datum"]
+        lines.extend([f"Plotted surcharge envelope – {envelope:g} ft", "All elevations in project datum"])
         if dam_crest:
             lines.extend([f"Top of dam – {dam_crest:g} ft", "U.S. Army Corps of Engineers",
                           "Portland District"])
@@ -301,6 +306,77 @@ def make_inset(fig, main, lines):
     return fig.add_axes([0.635, 0.40, 0.315, 0.39]), False
 
 
+def add_contour_callout(ax, curves, bounds, caption, inset=None):
+    """Find open space for a short arrow to a visible contour."""
+    fig = ax.figure
+    renderer = fig.canvas.get_renderer()
+    font = FontProperties(size=9, weight="bold")
+    width, height, _ = renderer.get_text_width_height_descent(caption, font, False)
+    paths = [line.get_path().transformed(ax.transData) for line in (*curves, *bounds)]
+    samples = [path.interpolated(5).vertices for path in paths[:len(curves)]]
+    targets = np.concatenate(samples)
+    owners = np.repeat(np.arange(len(samples)), [len(points) for points in samples])
+    blocked = [label.get_window_extent(renderer).expanded(1.15, 1.3) for label in ax.texts]
+    if inset is not None:
+        blocked.append(inset.get_tightbbox(renderer).expanded(1.04, 1.10))
+
+    interior = ax.bbox.padded(-9)
+    usable = [i for i, p in enumerate(targets) if interior.contains(*p)
+              and not any(box.padded(7).contains(*p) for box in blocked)]
+    if not usable:
+        return False
+    targets, owners = targets[usable], owners[usable]
+    # Keep arrow tips off segments shared with a capacity or surcharge line.
+    edge_samples = []
+    for path in paths[len(curves):]:
+        segments = []
+        for start, end in zip(path.vertices[:-1], path.vertices[1:]):
+            if np.isfinite([start, end]).all():
+                steps = max(2, int(np.ceil(np.linalg.norm(end - start) / 2)) + 1)
+                segments.append(np.linspace(start, end, steps))
+        edge_samples.append(np.concatenate(segments) if segments else np.empty((0, 2)))
+    boundary = cKDTree(np.concatenate(edge_samples))
+    envelope = cKDTree(edge_samples[1])
+    separation, _ = boundary.query(targets)
+    distinct = separation >= 18
+    if not distinct.any():
+        return False
+    targets, owners = targets[distinct], owners[distinct]
+    tree = cKDTree(targets)
+    options = []
+    for x in np.linspace(interior.x0 + width / 2 + 5, interior.x1 - width / 2 - 5, 17):
+        for y in np.linspace(interior.y0 + height / 2 + 5, interior.y1 - height / 2 - 5, 15):
+            box = Bbox.from_bounds(x - width / 2 - 5, y - height / 2 - 5, width + 10, height + 10)
+            if any(box.overlaps(other) for other in blocked):
+                continue
+            if any(path.intersects_bbox(box, filled=False) for path in paths):
+                continue
+            distance, index = tree.query((x, y))
+            target = targets[index]
+            if any(other.padded(3).contains(*point) for other in blocked
+                   for point in np.linspace((x, y), target, 7)):
+                continue
+            arrow_points = np.linspace((x, y), target, max(2, int(distance)))
+            near_envelope = envelope.query(arrow_points)[0].min() < 4
+            near_boundary = boundary.query(arrow_points)[0].min() < 4
+            arrow = PlotPath([(x, y), target])
+            crossings = sum(other.intersects_path(arrow, filled=False)
+                            for owner, other in enumerate(paths[:len(curves)])
+                            if owner != owners[index])
+            options.append((near_envelope, near_boundary, crossings, abs(distance - 58), x, y, index))
+    if not options:
+        return False
+    _, _, _, _, x, y, index = min(options)
+    inverse = ax.transData.inverted()
+    ax.annotate(
+        caption, xy=inverse.transform(targets[index]), xytext=inverse.transform((x, y)),
+        ha="center", va="center", color=CURVE, fontproperties=font, zorder=8,
+        bbox={"boxstyle": "round,pad=0.24", "facecolor": "white", "edgecolor": CURVE},
+        arrowprops={"arrowstyle": "->", "color": CURVE, "linewidth": 1.15, "shrinkB": 0},
+    )
+    return True
+
+
 def write_sheet(full, detail, inflow, output, code="COT", title="Cottage Grove Reservoir",
                 formats=("pdf", "png"), inset=False):
     if inset:
@@ -323,12 +399,18 @@ def write_sheet(full, detail, inflow, output, code="COT", title="Cottage Grove R
     if inset:
         zoom.set(xlabel=None, ylabel=None)
     spillway = [line for line in bounds if line.get_label().casefold() == "spillway only"]
-    if spillway:
-        fig.legend(handles=spillway, loc="lower left", bbox_to_anchor=(left - 0.01, 0.192),
-                   fontsize=8, frameon=False, labelcolor=INK)
     fig.canvas.draw()
     shown_main = label_panel(main, full_lines, bounds)
     shown_zoom = label_panel(zoom, zoom_lines, zoom_bounds)
+    release_axis = main if inset else zoom
+    if spillway:
+        label_bounds = release_axis.xaxis.label.get_window_extent(fig.canvas.get_renderer())
+        center_y = fig.transFigure.inverted().transform((0, (label_bounds.y0 + label_bounds.y1) / 2))[1]
+        fig.legend(handles=spillway, loc="center left", bbox_to_anchor=(left, center_y),
+                   borderaxespad=0, fontsize=8, frameon=False, labelcolor=INK)
+    callout = "Inflow (kcfs)" if inflow else "Rate of rise (ft/hr)"
+    if not add_contour_callout(main, shown_main, bounds, callout, inset=zoom if embedded else None):
+        add_contour_callout(zoom, shown_zoom, zoom_bounds, callout)
     # Uncomment to restore the worked example and its guide lines.
     # example = add_example(zoom, shown_zoom, inflow, code)
     # if example:
