@@ -317,10 +317,10 @@ def write_sheet(full, detail, inflow, output, code="COT", title="Cottage Grove R
     zoom_lines, zoom_bounds = plot_panel(zoom, detail, inflow, detail=True, code=code)
     if inset:
         zoom.set(xlabel=None, ylabel=None)
-    main.set_title("Full release range", loc="left", fontsize=11, weight="bold", color=INK)
-    zoom.set_title("Zoomed view", loc="left", fontsize=11, weight="bold", color=INK)
-    fig.legend(handles=bounds, loc="lower left", bbox_to_anchor=(left - 0.01, 0.192),
-               ncol=len(bounds), fontsize=8, frameon=False, labelcolor=INK)
+    spillway = [line for line in bounds if line.get_label().casefold() == "spillway only"]
+    if spillway:
+        fig.legend(handles=spillway, loc="lower left", bbox_to_anchor=(left - 0.01, 0.192),
+                   fontsize=8, frameon=False, labelcolor=INK)
     fig.canvas.draw()
     shown_main = label_panel(main, full_lines, bounds)
     shown_zoom = label_panel(zoom, zoom_lines, zoom_bounds)
