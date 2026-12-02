@@ -418,6 +418,23 @@ def add_contour_callout(ax, curves, bounds, caption, inset=None, target_line=Non
     return True
 
 
+def save_sheet(fig, destination, extension):
+    """Publish a complete image without opening the destination for writing."""
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w+b", dir=destination.parent,
+                                         prefix=".esrd-", suffix=".tmp", delete=False) as stream:
+            temporary_path = Path(stream.name)
+            fig.savefig(stream, format=extension, dpi=240)
+        # Close the handle before replacing an existing image on Windows.
+        temporary_path.replace(destination)
+    except OSError as error:
+        raise OSError(f"Could not save ESRD sheet to {destination}: {error}") from error
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+
+
 def write_sheet(full, detail, inflow, output, code="COT", title="Cottage Grove Reservoir",
                 formats=("pdf", "png"), inset=False):
     if inset:
@@ -463,7 +480,7 @@ def write_sheet(full, detail, inflow, output, code="COT", title="Cottage Grove R
     add_title_block(fig, full, inflow, code, title, landscape=inset)
     name = f"{code}_{'inflow' if inflow else 'rate_of_rise'}_{'inset' if inset else 'reference'}"
     for extension in formats:
-        fig.savefig(output / f"{name}.{extension}", dpi=240)
+        save_sheet(fig, output / f"{name}.{extension}", extension)
     plt.close(fig)
     return len(shown_main), len(full_lines), len(shown_zoom), len(zoom_lines), embedded
 
