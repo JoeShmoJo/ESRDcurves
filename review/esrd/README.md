@@ -40,9 +40,11 @@ Title blocks use the source CONFIG text. Detroit and Hills Creek have blank
 CONFIG title blocks. Their sheets show the plotted surcharge elevation and
 use the draft PDF for dam-crest elevation and attribution. The notes summarize
 `Draft_Curve.pdf` where available. Some draft rate-of-rise sheets repeat the
-inflow note. In those cases the sheet refers to the water control manual for
-the averaging period. Applegate and Lost Creek use method and interpretation
-notes because the draft PDF does not include those projects.
+inflow note. Rate-of-rise averaging periods are printed when the draft provides
+them for that measurement. The remaining periods are flagged for confirmation,
+including Applegate and Lost Creek, which are absent from the draft PDF. The
+title block records the recession time used by the calculation so it can be
+carried into the water control manual.
 
 To regenerate both layouts from the repository root, run
 `/workspace/.esrd-venv/bin/python sandbox/reservoir_review.py`.

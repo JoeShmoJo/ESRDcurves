@@ -26,7 +26,8 @@ def plot_grids(config):
     # Legacy surcharge calculation, with rows indexed by release and columns by inflow.
     release = releases[:, None]
     surcharge_elev = surcharge(releases)[:, None]
-    recession = frame.TS.iat[0] / 24
+    recession_hours = float(frame.TS.iat[0])
+    recession = recession_hours / 24
     required_storage = (86400 / 43560) * recession * (
         inflows - release * (1 + np.log(inflows / release))
     )
@@ -66,5 +67,6 @@ def plot_grids(config):
         "dfSurchargeCurve": envelope,
         "curve_dfs": overlays,
         "param_dict": params,
+        "recession_hours": recession_hours,
         "dfTitleBlock": frame[["Line", "Text"]].dropna(),
     }

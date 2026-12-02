@@ -227,13 +227,15 @@ def add_title_block(fig, full, inflow, code, title, *, landscape):
         lines.append("Emergency Spillway Release Diagram")
         envelope = full["dfSurchargeCurve"].Env_Elev.max()
         dam_crest = {"DET": 1579, "HCR": 1548}.get(code)
-        lines.extend([f"Plotted surcharge envelope – {envelope:g} ft", "All elevations in project datum"])
+        lines.extend([f"Surcharge envelope – {envelope:g} ft", "All elevations in project datum"])
         if dam_crest:
             lines.extend([f"Top of dam – {dam_crest:g} ft", "U.S. Army Corps of Engineers",
                           "Portland District"])
         else:
             lines.append("Legacy title block unavailable")
-    lines.append("December 2026 CENWP-ENC-E")
+    recession_hours = full["recession_hours"] if "recession_hours" in full else full["Ts"] * 24
+    lines.append(f"Time of recession: {recession_hours:g} hr")
+    lines.append("December 2026 CENWP-ECH-E")
 
     # Draft_Curve.pdf repeats the inflow wording on several rate-of-rise pages.
     # Carry over the verified periods only for the corresponding measurement.
@@ -241,23 +243,21 @@ def add_title_block(fig, full, inflow, code, title, *, landscape):
                    "FAL": 3, "FOS": 2, "FRN": 3, "GPR": 3, "HCR": 3, "LOP": 2}
     verified_rise = {"FAL", "FOS", "GPR", "LOP"}
     if code in draft_hours:
-        heading = "NOTES FROM THE DRAFT CURVE"
         if inflow or code in verified_rise:
             measurement = "inflow" if inflow else "pool elevation rate of change"
             basis = f"Use the preceding {draft_hours[code]}-hour average {measurement} and current pool elevation."
         else:
-            basis = "Use current pool elevation and the pool-rise averaging period in the water control manual."
+            basis = "Use current pool elevation and average pool rise. Averaging period pending confirmation."
         notes = [
-            "1. Follow the regular flood-control schedule until the chart indicates a larger release.",
+            "1. Follow the regular flood release schedule until the chart indicates a larger release.",
             f"2. {basis}",
             "3. At maximum pool elevation, release inflow until downstream stages fall below bankfull. Then keep releases at or below bankfull until the flood pool is evacuated.",
         ]
     else:
-        heading = "NOTES"
         notes = [
             "Method: EM 1110-2-3600 (2017), section 4.5.4.",
             "Maximum-discharge curves show design capacity. Project limits may apply to gate openings and concurrent outlet use.",
-            "Use the averaging period specified in the project's water control manual.",
+            "Averaging period pending confirmation.",
         ]
     left = 0.075 if landscape else 0.125
     width = 0.27 if landscape else 0.32
@@ -272,7 +272,7 @@ def add_title_block(fig, full, inflow, code, title, *, landscape):
              ha="center", va="top", linespacing=1.16)
 
     notes_left = left + width + 0.035
-    fig.text(notes_left, top - 0.014, heading.capitalize(), color=INK,
+    fig.text(notes_left, top - 0.014, "Notes", color=INK,
              fontsize=9, weight="bold", va="top")
     body = "\n".join(fill(note, width=88 if landscape else 60,
                           subsequent_indent="   " if note[:1].isdigit() else "")
@@ -306,14 +306,15 @@ def make_inset(fig, main, lines):
     return fig.add_axes([0.635, 0.40, 0.315, 0.39]), False
 
 
-def add_contour_callout(ax, curves, bounds, caption, inset=None):
+def add_contour_callout(ax, curves, bounds, caption, inset=None, target_line=None):
     """Find open space for a short arrow to a visible contour."""
     fig = ax.figure
     renderer = fig.canvas.get_renderer()
-    font = FontProperties(size=9, weight="bold")
+    font = FontProperties(size=8.5 if target_line is not None else 9, weight="bold")
     width, height, _ = renderer.get_text_width_height_descent(caption, font, False)
     paths = [line.get_path().transformed(ax.transData) for line in (*curves, *bounds)]
-    samples = [path.interpolated(5).vertices for path in paths[:len(curves)]]
+    target_paths = [paths[len(curves) + bounds.index(target_line)]] if target_line is not None else paths[:len(curves)]
+    samples = [path.interpolated(8).vertices for path in target_paths]
     targets = np.concatenate(samples)
     owners = np.repeat(np.arange(len(samples)), [len(points) for points in samples])
     blocked = [label.get_window_extent(renderer).expanded(1.15, 1.3) for label in ax.texts]
@@ -328,8 +329,11 @@ def add_contour_callout(ax, curves, bounds, caption, inset=None):
     targets, owners = targets[usable], owners[usable]
     # Keep arrow tips off segments shared with a capacity or surcharge line.
     edge_samples = []
-    for path in paths[len(curves):]:
+    for line, path in zip(bounds, paths[len(curves):]):
         segments = []
+        if line is target_line:
+            edge_samples.append(np.empty((0, 2)))
+            continue
         for start, end in zip(path.vertices[:-1], path.vertices[1:]):
             if np.isfinite([start, end]).all():
                 steps = max(2, int(np.ceil(np.linalg.norm(end - start) / 2)) + 1)
@@ -338,7 +342,7 @@ def add_contour_callout(ax, curves, bounds, caption, inset=None):
     boundary = cKDTree(np.concatenate(edge_samples))
     envelope = cKDTree(edge_samples[1])
     separation, _ = boundary.query(targets)
-    distinct = separation >= 18
+    distinct = separation >= (4 if target_line is not None else 18)
     if not distinct.any():
         return False
     targets, owners = targets[distinct], owners[distinct]
@@ -362,17 +366,18 @@ def add_contour_callout(ax, curves, bounds, caption, inset=None):
             arrow = PlotPath([(x, y), target])
             crossings = sum(other.intersects_path(arrow, filled=False)
                             for owner, other in enumerate(paths[:len(curves)])
-                            if owner != owners[index])
+                            if target_line is not None or owner != owners[index])
             options.append((near_envelope, near_boundary, crossings, abs(distance - 58), x, y, index))
     if not options:
         return False
     _, _, _, _, x, y, index = min(options)
     inverse = ax.transData.inverted()
+    color = CURVE if target_line is None else target_line.get_color()
     ax.annotate(
         caption, xy=inverse.transform(targets[index]), xytext=inverse.transform((x, y)),
-        ha="center", va="center", color=CURVE, fontproperties=font, zorder=8,
-        bbox={"boxstyle": "round,pad=0.24", "facecolor": "white", "edgecolor": CURVE},
-        arrowprops={"arrowstyle": "->", "color": CURVE, "linewidth": 1.15, "shrinkB": 0},
+        ha="center", va="center", color=color, fontproperties=font, zorder=8,
+        bbox={"boxstyle": "round,pad=0.24", "facecolor": "white", "edgecolor": color},
+        arrowprops={"arrowstyle": "->", "color": color, "linewidth": 1.15, "shrinkB": 0},
     )
     return True
 
@@ -386,9 +391,8 @@ def write_sheet(full, detail, inflow, output, code="COT", title="Cottage Grove R
         fig, (main, zoom) = plt.subplots(2, 1, figsize=(8.5, 11))
         fig.subplots_adjust(left=0.125, right=0.95, top=0.859, bottom=0.278, hspace=0.36)
     left = 0.075 if inset else 0.125
-    fig.text(left, 0.96, title, fontsize=21, color=INK, weight="bold")
     contours = "Inflow contours (1,000 cfs)" if inflow else "Rate of rise contours (ft/hr)"
-    fig.text(left, 0.923, f"Emergency Spillway Release Diagram – {contours}",
+    fig.text(left, 0.923, contours,
              fontsize=12, color=INK)
 
     full_lines, bounds = plot_panel(main, full, inflow, detail=False, code=code)
@@ -397,17 +401,21 @@ def write_sheet(full, detail, inflow, output, code="COT", title="Cottage Grove R
         zoom, embedded = make_inset(fig, main, [*full_lines, *bounds])
     zoom_lines, zoom_bounds = plot_panel(zoom, detail, inflow, detail=True, code=code)
     if inset:
-        zoom.set(xlabel=None, ylabel=None)
-    spillway = [line for line in bounds if line.get_label().casefold() == "spillway only"]
+        zoom.set(xlabel=None, ylabel=None, facecolor="white")
+        for spine in zoom.spines.values():
+            spine.set(color="#657582", linewidth=0.9)
+        for tick in (*zoom.get_xticklabels(), *zoom.get_yticklabels()):
+            tick.set_bbox({"facecolor": "white", "edgecolor": "none", "pad": 0.6})
     fig.canvas.draw()
     shown_main = label_panel(main, full_lines, bounds)
     shown_zoom = label_panel(zoom, zoom_lines, zoom_bounds)
-    release_axis = main if inset else zoom
-    if spillway:
-        label_bounds = release_axis.xaxis.label.get_window_extent(fig.canvas.get_renderer())
-        center_y = fig.transFigure.inverted().transform((0, (label_bounds.y0 + label_bounds.y1) / 2))[1]
-        fig.legend(handles=spillway, loc="center left", bbox_to_anchor=(left, center_y),
-                   borderaxespad=0, fontsize=8, frameon=False, labelcolor=INK)
+    inset_to_avoid = zoom if embedded else None
+    for line in bounds:
+        if line.get_label().casefold() == "spillway only":
+            add_contour_callout(main, shown_main, bounds, "Spillway only",
+                                inset=inset_to_avoid, target_line=line)
+    add_contour_callout(main, shown_main, bounds, "Spillway and Regulating Outlets",
+                        inset=inset_to_avoid, target_line=bounds[0])
     callout = "Inflow (kcfs)" if inflow else "Rate of rise (ft/hr)"
     if not add_contour_callout(main, shown_main, bounds, callout, inset=zoom if embedded else None):
         add_contour_callout(zoom, shown_zoom, zoom_bounds, callout)
