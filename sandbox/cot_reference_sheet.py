@@ -25,6 +25,28 @@ ENVELOPE = "#aa462c"
 EXAMPLE = "#ac570e"
 
 
+def same_capacity(rating, spillway):
+    """Check for coincident ratings over the supplied spillway elevation range."""
+    spillway = spillway.dropna().sort_values("Elev")
+    low, high = spillway.Elev.min(), spillway.Elev.max()
+    if not rating.Elev.min() <= low < high <= rating.Elev.max():
+        return False
+    elevations = np.union1d(spillway.Elev, rating.Elev[rating.Elev.between(low, high)])
+    return np.allclose(np.interp(elevations, rating.Elev, rating.MaxRel),
+                       np.interp(elevations, spillway.Elev, spillway.Release),
+                       rtol=0, atol=0.5)
+
+
+def capacity_clip(rating, x_min, y_min, top):
+    """Bound the diagram by the actual rating at each pool elevation."""
+    bottom = max(y_min, rating.Elev.min())
+    elevations = np.r_[bottom, rating.Elev[rating.Elev.between(bottom, top, inclusive="neither")], top]
+    releases = np.interp(elevations, rating.Elev, rating.MaxRel) / 1000
+    left = min(x_min, releases.min()) - 1
+    return PlotPath(np.vstack(([left, bottom], np.column_stack((releases, elevations)),
+                               [left, top], [left, bottom])), closed=True)
+
+
 def plot_panel(ax, result, inflow, detail, code):
     curves = result["dfInflowPlot" if inflow else "dfPlotROC"]
     config = result["param_dict"]
@@ -38,6 +60,14 @@ def plot_panel(ax, result, inflow, detail, code):
         if detail:
             low, high = x_limits
             x_limits = (low, low + 0.8 * (high - low))
+    rating = result["dfResv"].sort_values("Elev")
+    envelope = result["dfSurchargeCurve"]
+    overlays = result["curve_dfs"] if isinstance(result["curve_dfs"], dict) else {}
+    spillway = next((curve for name, curve in overlays.items()
+                     if name.casefold() == "spillway only"), None)
+    spillway_only = spillway is not None and same_capacity(rating, spillway)
+    clip = capacity_clip(rating, x_limits[0], y_limits[0],
+                         min(envelope.Env_Elev.max(), y_limits[1]))
     lines = []
     for level, curve in curves.items():
         value = float(level) / (1000 if inflow else 1)
@@ -46,23 +76,23 @@ def plot_panel(ax, result, inflow, detail, code):
             continue
         label = f"{value:.8g}"
         line, = ax.plot(curve.index / 1000, curve, color=CURVE, lw=1.35, label=label)
+        line.set_clip_path(clip, ax.transData)
+        line.set_clip_box(ax.bbox)
         lines.append(line)
 
-    rating = result["dfResv"]
-    envelope = result["dfSurchargeCurve"]
     limits = []
     line, = ax.plot(rating.MaxRel / 1000, rating.Elev, color=CAPACITY, lw=2,
-                    label="Maximum discharge")
+                    label="Spillway only" if spillway_only else "Maximum discharge")
     limits.append(line)
     line, = ax.plot(envelope.Release / 1000, envelope.Env_Elev, color=ENVELOPE,
                     lw=1.55, label=f"Surcharge envelope · {envelope.Env_Elev.max():g} ft")
     limits.append(line)
-    if isinstance(result["curve_dfs"], dict):
-        for name, curve in result["curve_dfs"].items():
-            if name != "None":
-                line, = ax.plot(curve.Release / 1000, curve.Elev, "--", lw=1.1,
-                                color="#657582", label=name.capitalize())
-                limits.append(line)
+    for name, curve in overlays.items():
+        if name == "None" or (spillway_only and name.casefold() == "spillway only"):
+            continue
+        line, = ax.plot(curve.Release / 1000, curve.Elev, "--", lw=1.1,
+                        color="#657582", label=name.capitalize())
+        limits.append(line)
 
     ax.set(xlim=x_limits, ylim=y_limits)
     x_step, y_step = config["X_Step"] / 1000, config["Y_Step"]
@@ -118,7 +148,10 @@ def label_panel(ax, lines, limits):
     x = np.linspace(left, right, 460)
 
     def sample(line):
-        return np.interp(x, line.get_xdata(), line.get_ydata(), left=np.nan, right=np.nan)
+        y = np.interp(x, line.get_xdata(), line.get_ydata(), left=np.nan, right=np.nan)
+        clip = line.get_clip_path().get_fully_transformed_path()
+        inside = clip.contains_points(ax.transData.transform(np.column_stack((x, y))))
+        return np.where(inside, y, np.nan)
 
     paths = [ax.transData.transform(np.column_stack((x, sample(line)))) for line in lines]
     # The capacity and envelope may have repeated x values. Sample their actual
@@ -302,7 +335,7 @@ def make_inset(fig, main, lines):
             return main.inset_axes([x, y, width, height]), True
 
     # Keep the zoom legible beside the main panel when an inset would cover data.
-    main.set_position([0.075, 0.289, 0.51, 0.56])
+    main.set_position([0.075, 0.237, 0.51, 0.718])
     return fig.add_axes([0.635, 0.40, 0.315, 0.39]), False
 
 
@@ -315,6 +348,9 @@ def add_contour_callout(ax, curves, bounds, caption, inset=None, target_line=Non
     paths = [line.get_path().transformed(ax.transData) for line in (*curves, *bounds)]
     target_paths = [paths[len(curves) + bounds.index(target_line)]] if target_line is not None else paths[:len(curves)]
     samples = [path.interpolated(8).vertices for path in target_paths]
+    if target_line is None:
+        samples = [points[line.get_clip_path().get_fully_transformed_path().contains_points(points)]
+                   for line, points in zip(curves, samples)]
     targets = np.concatenate(samples)
     owners = np.repeat(np.arange(len(samples)), [len(points) for points in samples])
     blocked = [label.get_window_extent(renderer).expanded(1.15, 1.3) for label in ax.texts]
@@ -342,7 +378,7 @@ def add_contour_callout(ax, curves, bounds, caption, inset=None, target_line=Non
     boundary = cKDTree(np.concatenate(edge_samples))
     envelope = cKDTree(edge_samples[1])
     separation, _ = boundary.query(targets)
-    distinct = separation >= (4 if target_line is not None else 18)
+    distinct = separation >= (12 if target_line is not None else 18)
     if not distinct.any():
         return False
     targets, owners = targets[distinct], owners[distinct]
@@ -386,15 +422,10 @@ def write_sheet(full, detail, inflow, output, code="COT", title="Cottage Grove R
                 formats=("pdf", "png"), inset=False):
     if inset:
         fig, main = plt.subplots(figsize=(13, 9))
-        fig.subplots_adjust(left=0.075, right=0.95, top=0.859, bottom=0.289)
+        fig.subplots_adjust(left=0.075, right=0.95, top=0.955, bottom=0.237)
     else:
         fig, (main, zoom) = plt.subplots(2, 1, figsize=(8.5, 11))
-        fig.subplots_adjust(left=0.125, right=0.95, top=0.859, bottom=0.278, hspace=0.36)
-    left = 0.075 if inset else 0.125
-    contours = "Inflow contours (1,000 cfs)" if inflow else "Rate of rise contours (ft/hr)"
-    fig.text(left, 0.923, contours,
-             fontsize=12, color=INK)
-
+        fig.subplots_adjust(left=0.125, right=0.95, top=0.955, bottom=0.237, hspace=0.36)
     full_lines, bounds = plot_panel(main, full, inflow, detail=False, code=code)
     embedded = False
     if inset:
@@ -404,6 +435,9 @@ def write_sheet(full, detail, inflow, output, code="COT", title="Cottage Grove R
         zoom.set(xlabel=None, ylabel=None, facecolor="white")
         for spine in zoom.spines.values():
             spine.set(color="#657582", linewidth=0.9)
+        zoom.add_artist(Rectangle((-0.022, -0.07), 1.044, 0.07,
+                                  transform=zoom.transAxes, facecolor="white",
+                                  edgecolor="none", clip_on=False, zorder=-1))
         for tick in (*zoom.get_xticklabels(), *zoom.get_yticklabels()):
             tick.set_bbox({"facecolor": "white", "edgecolor": "none", "pad": 0.6})
     fig.canvas.draw()
@@ -414,15 +448,16 @@ def write_sheet(full, detail, inflow, output, code="COT", title="Cottage Grove R
         if line.get_label().casefold() == "spillway only":
             add_contour_callout(main, shown_main, bounds, "Spillway only",
                                 inset=inset_to_avoid, target_line=line)
-    add_contour_callout(main, shown_main, bounds, "Spillway and Regulating Outlets",
-                        inset=inset_to_avoid, target_line=bounds[0])
+    if bounds[0].get_label() == "Maximum discharge":
+        add_contour_callout(main, shown_main, bounds, "Spillway and Regulating Outlets",
+                            inset=inset_to_avoid, target_line=bounds[0])
     callout = "Inflow (kcfs)" if inflow else "Rate of rise (ft/hr)"
     if not add_contour_callout(main, shown_main, bounds, callout, inset=zoom if embedded else None):
         add_contour_callout(zoom, shown_zoom, zoom_bounds, callout)
     # Uncomment to restore the worked example and its guide lines.
     # example = add_example(zoom, shown_zoom, inflow, code)
     # if example:
-    #     fig.text(left, 0.222, f"Worked example   {example}",
+    #     fig.text(main.get_position().x0, 0.222, f"Worked example   {example}",
     #              fontsize=9.5, color=EXAMPLE, weight="bold")
 
     add_title_block(fig, full, inflow, code, title, landscape=inset)
